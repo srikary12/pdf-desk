@@ -36,3 +36,7 @@ To update, quit PDF Desk, then run `git pull && make install`. To remove it, run
 - Pages with redacted or erased areas are saved as images, so their text can't be selected.
 - Digital signatures don't survive any change to a PDF, including unlocking.
 - New passwords must use plain English letters, numbers and symbols.
+
+## License
+
+[MIT](LICENSE)
