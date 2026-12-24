@@ -60,6 +60,8 @@ struct RootView: View {
         Group {
             if store.section == .unlock {
                 UnlockView()
+            } else if store.section == .signatures {
+                SignaturesView()
             } else if let id = store.editing, let page = store.pages.first(where: { $0.id == id }) {
                 PageEditor(page: page)
             } else {
@@ -71,6 +73,7 @@ struct RootView: View {
                 Picker("Section", selection: $store.section) {
                     Text("Unlock").tag(Store.Section.unlock)
                     Text("Merge & Edit").tag(Store.Section.pages)
+                    Text("Signatures").tag(Store.Section.signatures)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()

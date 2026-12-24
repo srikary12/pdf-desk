@@ -21,11 +21,20 @@ struct UnlockJob: Identifiable {
     var needsWork: Bool { [.locked, .restricted, .wrongPassword].contains(status) }
 }
 
+/// The file open in the Signatures tab.
+struct CheckedFile {
+    let name: String
+    let url: URL?
+    let data: Data
+    var reports: [SignatureReport] = []
+    var problem: String?
+}
+
 @MainActor
 final class Store: ObservableObject {
     static let shared = Store()
 
-    enum Section: Hashable { case unlock, pages }
+    enum Section: Hashable { case unlock, pages, signatures }
     @Published var section: Section = .unlock
     @Published var message: String?
     @Published var busy = false
@@ -195,12 +204,13 @@ final class Store: ObservableObject {
         return f.count > 1 ? "\(base) (merged).pdf" : "\(base) (edited).pdf"
     }
 
-    func export(onlySelected: Bool, password: String?) async {
+    func export(onlySelected: Bool, password: String?, signing: SigningChoice? = nil) async {
         let items = onlySelected ? pages.filter { selection.contains($0.id) } : pages
         busy = true
         defer { busy = false }
         do {
-            let data = try await PDFEngine.run { try PDFEngine.build(items, password: password) }
+            var data = try await PDFEngine.run { try PDFEngine.build(items, password: password) }
+            if let signing { data = try await sign(data, signing) }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
             panel.nameFieldStringValue = suggestedName
@@ -212,6 +222,74 @@ final class Store: ObservableObject {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    // MARK: Signatures tab
+
+    @Published private(set) var checked: CheckedFile?
+
+    func check(_ url: URL) {
+        section = .signatures
+        do { checked = CheckedFile(name: url.lastPathComponent, url: url, data: try Data(contentsOf: url)); recheck() }
+        catch { message = error.localizedDescription }
+    }
+
+    func recheck() {
+        guard let file = checked else { return }
+        let known = IdentityStore.shared.remembered, mine = IdentityStore.shared.ownFingerprints
+        Task {
+            let result = try? await PDFEngine.run { () -> CheckedFile in
+                var f = file
+                do {
+                    let pdf = try PDFFile(file.data)
+                    if pdf.isEncrypted {
+                        f.problem = "This PDF is password-protected, so its signatures can’t be checked here. You can unlock a copy, but unlocking removes any signatures."
+                    } else { f.reports = DigitalVerifier.check(pdf, known: known, mine: mine) }
+                } catch { f.problem = "This file’s structure couldn’t be read reliably, so any signatures in it can’t be checked." }
+                return f
+            }
+            if let result, checked?.data == file.data { checked = result }
+        }
+    }
+
+    private func sign(_ data: Data, _ choice: SigningChoice) async throws -> Data {
+        let ids = IdentityStore.shared
+        guard let identity = ids.identities.first(where: { $0.id == choice.identity }) else { throw SigningError.badCertificate }
+        let extra = choice.postQuantum ? try ids.postQuantumSigner(for: identity) : nil
+        return try await PDFEngine.run {
+            try DigitalSigning.sign(data, with: try identity.makeSigner(), postQuantum: extra, reason: choice.reason)
+        }
+    }
+
+    func signChecked(_ choice: SigningChoice) async {
+        guard let file = checked else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await sign(file.data, choice)
+            guard let url = try await save(data, name: base(file.name).replacingOccurrences(of: " (signed)", with: "") + " (signed).pdf", near: file.url) else { return }
+            check(url)
+        } catch { message = error.localizedDescription }
+    }
+
+    func saveSignedVersion(_ report: SignatureReport) {
+        guard let file = checked else { return }
+        Task {
+            do { _ = try await save(file.data.prefix(report.signedLength), name: base(file.name) + " (as signed).pdf", near: file.url) }
+            catch { message = error.localizedDescription }
+        }
+    }
+
+    private func base(_ name: String) -> String { (name as NSString).deletingPathExtension }
+
+    private func save(_ data: Data, name: String, near: URL?) async throws -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = name
+        panel.directoryURL = near?.deletingLastPathComponent()
+        guard await panel.begin() == .OK, let url = panel.url else { return nil }
+        try data.write(to: url, options: .atomic)
+        return url
     }
 
     // MARK: Unlock tab
@@ -301,14 +379,18 @@ final class Store: ObservableObject {
 
     func chooseFiles() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = section == .unlock ? [.pdf] : [.pdf, .image]
+        panel.allowsMultipleSelection = section != .signatures
+        panel.allowedContentTypes = section == .pages ? [.pdf, .image] : [.pdf]
         guard panel.runModal() == .OK else { return }
         receive(panel.urls)
     }
 
     func receive(_ urls: [URL], at index: Int? = nil) {
-        if section == .unlock { addJobs(urls) } else { add(urls, at: index) }
+        switch section {
+        case .unlock: addJobs(urls)
+        case .pages: add(urls, at: index)
+        case .signatures: if let url = urls.first { check(url) }
+        }
     }
 }
 

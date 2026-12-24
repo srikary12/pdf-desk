@@ -200,4 +200,6 @@ let idoc = try PDFEngine.documentFromImage(img)
 let ib = idoc.page(at: 0)!.bounds(for: .mediaBox)
 check("photo becomes a page within A4", idoc.pageCount == 1 && ib.width <= 595.5 && ib.height <= 842.5, "\(ib)")
 
+try runSignatureTests(out)
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)

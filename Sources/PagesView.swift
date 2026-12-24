@@ -264,9 +264,12 @@ struct ExportSheet: View {
     @ViewState private var protect = false
     @ViewState private var password = ""
     @ViewState private var again = ""
+    @ViewState private var signs = false
+    @ViewState private var choice = SigningChoice()
 
     private var asciiOnly: Bool { password.unicodeScalars.allSatisfy { (32...126).contains($0.value) } }
-    private var ready: Bool { !protect || (!password.isEmpty && password == again && asciiOnly) }
+    private var ready: Bool { (!signs || choice.identity != nil) && passwordReady }
+    private var passwordReady: Bool { !protect || (!password.isEmpty && password == again && asciiOnly) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -276,7 +279,7 @@ struct ExportSheet: View {
                 if !store.selection.isEmpty { Text("Only the \(store.selection.count) selected").tag(true) }
             }
             .pickerStyle(.radioGroup)
-            Toggle("Protect with a password", isOn: $protect)
+            Toggle("Protect with a password", isOn: $protect).disabled(signs)
             if protect {
                 SecureField("Password", text: $password)
                 SecureField("Repeat password", text: $again)
@@ -286,6 +289,13 @@ struct ExportSheet: View {
                     Text("The passwords don’t match.").font(.callout).foregroundStyle(.red)
                 }
             }
+            Toggle("Add a digital signature", isOn: $signs).disabled(protect)
+                .help("Proves who saved the file and shows if it’s changed later. Can’t be combined with a password.")
+            if signs { SigningOptions(choice: $choice).padding(.leading, 20) }
+            if store.files.contains(where: { $0.data.range(of: Data("/ByteRange".utf8)) != nil }) {
+                Text("These pages come from a digitally signed PDF. The saved copy won’t keep that signature. To add yours alongside it, use the Signatures tab.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if store.pages.contains(where: { $0.markups.contains(where: \.destroysContent) }) {
                 Text("Pages with redacted or erased areas are saved as images, so what’s underneath is gone for good. Text on those pages can’t be selected.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -294,13 +304,13 @@ struct ExportSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save…") {
-                    let pw = protect ? password : nil, sel = onlySelected
+                    let pw = protect ? password : nil, sel = onlySelected, sign = signs ? choice : nil
                     dismiss()
-                    Task { await store.export(onlySelected: sel, password: pw) }
+                    Task { await store.export(onlySelected: sel, password: pw, signing: sign) }
                 }
                 .keyboardShortcut(.defaultAction).disabled(!ready)
             }
         }
-        .padding(20).frame(width: 380)
+        .padding(20).frame(width: signs ? 460 : 380)
     }
 }
