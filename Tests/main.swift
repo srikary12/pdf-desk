@@ -123,6 +123,57 @@ for rot in [0, 90, 180, 270] {
     check("\(rot)°: saving twice doesn't duplicate markup", again.page(at: 0)!.annotations.count == 3, "\(again.page(at: 0)!.annotations.count)")
 }
 
+print("Signatures")
+let strokes = [(0...40).map { CGPoint(x: 100 + Double($0) * 5, y: 80 + 30 * sin(Double($0) / 3)) }, [CGPoint(x: 120, y: 40), CGPoint(x: 280, y: 44)]]
+let ink = SignatureMaker.drawn(strokes, width: 3, color: .blue, pad: CGSize(width: 460, height: 170))!
+check("drawn signature trimmed to its ink", abs(Double(ink.width) - 206 * 4) < 40 && ink.height < 100 * 4, "\(ink.width)x\(ink.height)")
+check("empty drawing and blank name give nothing", SignatureMaker.drawn([], width: 3, color: .black, pad: CGSize(width: 9, height: 9)) == nil && SignatureMaker.typed("  ", font: "Helvetica", color: .black) == nil)
+for f in SignatureMaker.fonts { check("typed in \(f)", SignatureMaker.typed("Asha Fernandes", font: f, color: .black).map { $0.width > $0.height } ?? false) }
+func alpha(_ i: CGImage, _ x: Int, _ y: Int) -> CGFloat { NSBitmapImageRep(cgImage: i).colorAt(x: x, y: y)!.alphaComponent }
+func paper(_ gray: CGFloat, _ draw: (CGContext) -> Void) -> Data {
+    let c = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    c.setFillColor(NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1).cgColor); c.fill(CGRect(x: 0, y: 0, width: 800, height: 400)); draw(c)
+    return SignatureMaker.png(c.makeImage()!)!
+}
+// Greyish paper with a soft shadow and a blue ring drawn on it.
+let photo = paper(0.86) { c in
+    c.setFillColor(NSColor(srgbRed: 0.78, green: 0.78, blue: 0.78, alpha: 1).cgColor); c.fill(CGRect(x: 0, y: 0, width: 300, height: 400))
+    c.setStrokeColor(RGB.blue.nsColor.cgColor); c.setLineWidth(10); c.strokeEllipse(in: CGRect(x: 250, y: 100, width: 300, height: 200))
+}
+if let lifted = SignatureMaker.imported(photo) {
+    check("photo: paper and shadow removed, ink kept", abs(lifted.width - 318) < 12 && alpha(lifted, lifted.width / 2, lifted.height / 2) == 0 && alpha(lifted, 9, lifted.height / 2) > 0.95, "\(lifted.width)x\(lifted.height)")
+    let again = SignatureMaker.imported(SignatureMaker.png(lifted)!)
+    check("transparent PNG kept as is", again.map { abs($0.width - lifted.width) < 4 } ?? false)
+} else { check("photo: paper and shadow removed, ink kept", false) }
+check("blank paper rejected", SignatureMaker.imported(paper(0.9) { _ in }) == nil)
+check("non-image rejected", SignatureMaker.imported(Data("hello".utf8)) == nil)
+
+// An L shape shows up any flip or turn: solid left edge and bottom edge, clear top right.
+let ell = SignatureImage(image: SignatureMaker.drawn([[CGPoint(x: 10, y: 90), CGPoint(x: 10, y: 10), CGPoint(x: 190, y: 10)]].map { s in (0..<2).flatMap { i in (0...50).map { t in let k = Double(t) / 50; return CGPoint(x: s[i].x + (s[i + 1].x - s[i].x) * k, y: s[i].y + (s[i + 1].y - s[i].y) * k) } } }, width: 14, color: .blue, pad: CGSize(width: 200, height: 100))!)
+for rot in [0, 90, 180, 270] {
+    var p = PDFEngine.pages(of: file(sample(["UNDER"], origin: CGPoint(x: 30, y: 70), rotation: rot)))[0]
+    let s = p.displaySize, box = CGRect(x: 60, y: 120, width: 120, height: 120 / ell.aspect), inv = p.pageToDisplay.inverted()
+    p.markups = [Markup(kind: .highlight, rect: box.applying(inv), color: .yellow),
+                 Markup(kind: .signature, rect: box.applying(inv), rotation: p.rotation, signature: ell)]
+    let data = try PDFEngine.build([p], password: nil), d = PDFDocument(data: data)!
+    let img = PDFEngine.render(PDFEngine.pages(of: file(d))[0], maxSide: 1000)!
+    let left = pixel(img, box.minX + 5, box.midY, s), bottom = pixel(img, box.midX, box.minY + 5, s), gap = pixel(img, box.maxX - 15, box.maxY - 12, s)
+    func blue(_ c: (Int, Int, Int)) -> Bool { c.2 > c.0 + 80 }
+    check("\(rot)°: signature upright, in place and see-through", blue(left) && blue(bottom) && gap.0 > 235 && gap.2 < 200, "\(left) \(bottom) \(gap)")
+    check("\(rot)°: page text still selectable, matches preview", texts(data)[0].contains("UNDER") && difference(PDFEngine.render(p, maxSide: 1000)!, img) < 0.002, "\(difference(PDFEngine.render(p, maxSide: 1000)!, img))")
+    if rot == 90 { try data.write(to: out.appendingPathComponent("signed.pdf")) }
+}
+try MainActor.assumeIsolated {
+    let folder = out.appendingPathComponent("Signatures-\(UUID().uuidString)"), st = SignatureStore(folder: folder)
+    try st.add(ink); try st.add(ell.image)
+    let again = SignatureStore(folder: folder)
+    check("signatures survive a relaunch, newest chosen", again.all.count == 2 && again.current?.image.width == ell.image.width)
+    let f = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)[0]
+    check("only you can read them", (try FileManager.default.attributesOfItem(atPath: f.path)[.posixPermissions] as? Int) == 0o600)
+    try again.remove(again.all[0])
+    check("deleting one removes its file", SignatureStore(folder: folder).all.count == 1)
+}
+
 print("Removed content really is gone from the file")
 var linked = PDFEngine.pages(of: a)
 linked[2].markups = [Markup(kind: .erase, rect: CGRect(x: 40, y: 390, width: 200, height: 40))]
@@ -135,7 +186,7 @@ for n in ["linked-redacted", "only-first"] {
     check("\(n): no hidden leftover pages", count == (n == "only-first" ? 1 : 3), "found \(count)")
 }
 
-for n in ["linked-redacted", "marked"] {
+for n in ["linked-redacted", "marked", "signed"] {
     if n == "marked" { var m = pb[0]; m.markups = [Markup(kind: .highlight, rect: CGRect(x: 1, y: 1, width: 50, height: 50))]; try PDFEngine.build([m, pa[0]], password: nil).write(to: out.appendingPathComponent("marked.pdf")) }
     let d = PDFDocument(url: out.appendingPathComponent(n + ".pdf"))!
     let raw = try Data(contentsOf: out.appendingPathComponent(n + ".pdf"))

@@ -4,8 +4,11 @@ A Mac app that unlocks, merges and edits PDFs entirely on your Mac.
 
 - **Unlock**: drop in locked PDFs, type the password you know, save copies that open without one.
 - **Merge & Edit**: drop in PDFs or images, drag pages into order, rotate or remove them, and
-  double-click a page to add text, draw or sign, highlight, redact or erase. Save as one PDF,
+  double-click a page to add text, sign, draw, highlight, redact or erase. Save as one PDF,
   optionally with a password.
+
+- **Sign**: draw, type or import your signature once, then click to place it on any page. Signatures
+  are saved only on your Mac.
 
 Originals are only changed if you choose to save over them. The app is sandboxed without network
 permission (`Resources/PDFDesk.entitlements`), so macOS blocks it from going online.
@@ -34,7 +37,9 @@ To update, quit PDF Desk, then run `git pull && make install`. To remove it, run
 
 - Existing text can't be edited in place: erase it and type a replacement.
 - Pages with redacted or erased areas are saved as images, so their text can't be selected.
-- Digital signatures don't survive any change to a PDF, including unlocking.
+- Signing places a picture of your signature. It isn't a certificate-based digital signature, and
+  someone with a PDF editor could copy it, as with any signed PDF.
+- Existing digital signatures don't survive any change to a PDF, including unlocking.
 - New passwords must use plain English letters, numbers and symbols.
 
 ## License
