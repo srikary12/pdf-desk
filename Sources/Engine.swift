@@ -38,7 +38,7 @@ struct RGB: Hashable {
 /// Something the user put on a page. All geometry is in unrotated PDF page coordinates,
 /// so it stays attached to the content if the page is rotated later.
 struct Markup: Identifiable, Hashable {
-    enum Kind: Hashable { case text, highlight, ink, redact, erase }
+    enum Kind: Hashable { case text, highlight, ink, signature, redact, erase }
 
     var id = UUID()
     var kind: Kind
@@ -47,7 +47,8 @@ struct Markup: Identifiable, Hashable {
     var text = ""
     var size: CGFloat = 14      // font size or pen width
     var color: RGB = .black
-    var rotation = 0            // page rotation when text was typed, so it reads upright
+    var rotation = 0            // page rotation when text or a signature was added, so it reads upright
+    var signature: SignatureImage?
 
     /// Redact/erase must destroy what is underneath rather than sit on top of it.
     var destroysContent: Bool { kind == .redact || kind == .erase }
@@ -98,19 +99,27 @@ struct Markup: Identifiable, Hashable {
             }
             ctx.addLine(to: points[points.count - 1])
             ctx.strokePath()
+        case .signature:
+            guard let image = signature?.image else { return }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: enterUprightBox(ctx))
         case .text:
-            let sideways = rotation % 180 != 0
-            let w = sideways ? rect.height : rect.width
-            let h = sideways ? rect.width : rect.height
-            ctx.translateBy(x: rect.midX, y: rect.midY)
-            ctx.rotate(by: CGFloat(rotation) * .pi / 180)
+            let box = enterUprightBox(ctx)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
             NSAttributedString(string: text, attributes: Self.attributes(size: size, color: color))
-                .draw(with: CGRect(x: -w / 2, y: -h / 2, width: w + 50, height: h),
+                .draw(with: CGRect(x: box.minX, y: box.minY, width: box.width + 50, height: box.height),
                       options: [.usesLineFragmentOrigin])
             NSGraphicsContext.restoreGraphicsState()
         }
+    }
+
+    /// Turns the context so content reads upright, and returns `rect` in those coordinates.
+    private func enterUprightBox(_ ctx: CGContext) -> CGRect {
+        let size = rotation % 180 == 0 ? rect.size : CGSize(width: rect.height, height: rect.width)
+        ctx.translateBy(x: rect.midX, y: rect.midY)
+        ctx.rotate(by: CGFloat(rotation) * .pi / 180)
+        return CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
     }
 
     static func drawAll(_ markups: [Markup], in ctx: CGContext) {

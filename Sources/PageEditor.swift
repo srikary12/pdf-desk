@@ -1,25 +1,26 @@
 import SwiftUI
 
 enum Tool: String, CaseIterable, Identifiable {
-    case select, text, draw, highlight, redact, erase
+    case select, text, sign, draw, highlight, redact, erase
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .select: return "Select"; case .text: return "Text"; case .draw: return "Draw"
+        case .select: return "Select"; case .text: return "Text"; case .sign: return "Sign"; case .draw: return "Draw"
         case .highlight: return "Highlight"; case .redact: return "Redact"; case .erase: return "Erase"
         }
     }
     var icon: String {
         switch self {
-        case .select: return "cursorarrow"; case .text: return "textformat"; case .draw: return "scribble"
+        case .select: return "cursorarrow"; case .text: return "textformat"; case .sign: return "signature"; case .draw: return "scribble"
         case .highlight: return "highlighter"; case .redact: return "rectangle.fill"; case .erase: return "eraser"
         }
     }
     var hint: String {
         switch self {
-        case .select: return "Click something you added to move it. Press Delete to remove it."
+        case .select: return "Drag something you added to move it. Drag a signature’s corner to resize it. Press Delete to remove it."
         case .text: return "Click where you want to type. Click existing text you added to change it."
-        case .draw: return "Draw or sign with the mouse or trackpad."
+        case .sign: return "Click where your signature should go."
+        case .draw: return "Draw with the mouse or trackpad."
         case .highlight: return "Drag across what you want to highlight."
         case .redact: return "Drag to black out an area. What’s underneath is removed when you save."
         case .erase: return "Drag to white out an area, then use Text to type a replacement."
@@ -37,6 +38,8 @@ struct PageEditor: View {
     @ViewState private var zoom: CGFloat = 1
     @ViewState private var selected: UUID?
     @ViewState private var image: CGImage?
+    @ViewState private var creatingSignature = false
+    @ObservedObject private var signatures = SignatureStore.shared
 
     private struct RenderKey: Hashable { let id: UUID; let rotation: Int; let pixels: Int }
     private var index: Int { store.pages.firstIndex { $0.id == page.id } ?? 0 }
@@ -52,7 +55,9 @@ struct PageEditor: View {
                 let pixels = min(4000, (max(s.width, s.height) * scale * 2 / 200).rounded(.up) * 200)
                 ScrollView([.horizontal, .vertical]) {
                     Canvas(page: page, image: image, scale: scale, tool: tool, color: color,
-                           textSize: textSize, penWidth: penWidth, selected: $selected) {
+                           textSize: textSize, penWidth: penWidth, signature: signatures.current, selected: $selected,
+                           signed: { selected = $0; tool = .select },
+                           needsSignature: { creatingSignature = true }) {
                         store.setMarkups($0, for: page.id)
                     }
                     .frame(width: s.width * scale, height: s.height * scale)
@@ -70,6 +75,7 @@ struct PageEditor: View {
             Divider()
             footer
         }
+        .sheet(isPresented: $creatingSignature) { SignatureSheet() }
         .onChange(of: page.id) { image = nil; selected = nil }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -87,7 +93,11 @@ struct PageEditor: View {
     private var tools: some View {
         HStack(spacing: 4) {
             ForEach(Tool.allCases) { t in
-                Button { tool = t; if t != .select { selected = nil } } label: {
+                Button {
+                    tool = t
+                    if t != .select { selected = nil }
+                    if t == .sign && signatures.all.isEmpty { creatingSignature = true }
+                } label: {
                     Label(t.title, systemImage: t.icon)
                         .padding(.horizontal, 9).padding(.vertical, 5)
                         .background(tool == t ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -98,15 +108,10 @@ struct PageEditor: View {
                 .accessibilityAddTraits(tool == t ? .isSelected : [])
             }
             Spacer()
+            if tool == .sign { SignaturePicker(creating: $creatingSignature) }
             if tool == .text || tool == .draw {
                 ForEach([("Black", RGB.black), ("Blue", .blue), ("Red", .red), ("Green", .green)], id: \.0) { name, c in
-                    Button { color = c } label: {
-                        Circle().fill(Color(nsColor: c.nsColor)).frame(width: 16, height: 16)
-                            .overlay { Circle().strokeBorder(Color.secondary.opacity(0.5), lineWidth: 0.5) }
-                            .padding(3)
-                            .overlay { if color == c { Circle().strokeBorder(Color.accentColor, lineWidth: 2) } }
-                    }
-                    .buttonStyle(.plain).help(name).accessibilityLabel(name)
+                    ColorDot(name: name, color: c, selected: color == c) { color = c }
                 }
             }
             if tool == .text {
@@ -150,7 +155,10 @@ private struct Canvas: NSViewRepresentable {
     let color: RGB
     let textSize: CGFloat
     let penWidth: CGFloat
+    let signature: SignatureImage?
     @Binding var selected: UUID?
+    let signed: (UUID) -> Void
+    let needsSignature: () -> Void
     let commit: ([Markup]) -> Void
 
     func makeNSView(context: Context) -> CanvasView { CanvasView() }
@@ -169,6 +177,9 @@ private struct Canvas: NSViewRepresentable {
         v.color = color
         v.textSize = textSize
         v.penWidth = penWidth
+        v.signature = signature
+        v.signed = signed
+        v.needsSignature = needsSignature
         v.selected = selected
         v.restyleTyping()
         v.window?.invalidateCursorRects(for: v)
@@ -186,12 +197,16 @@ final class CanvasView: NSView, NSTextViewDelegate {
     var color: RGB = .black
     var textSize: CGFloat = 14
     var penWidth: CGFloat = 2
+    var signature: SignatureImage?
+    var signed: (UUID) -> Void = { _ in }
+    var needsSignature: () -> Void = {}
     var selected: UUID?
     var commit: ([Markup]) -> Void = { _ in }
     var select: (UUID?) -> Void = { _ in }
 
     private var draft: Markup?
     private var start = CGPoint.zero
+    private var resizeAnchor: CGPoint?   // the corner that stays put, in view coordinates
     private var editor: NSTextView?
     private var editingMarkup: Markup?   // geometry and style of the text being typed
 
@@ -230,7 +245,49 @@ final class CanvasView: NSView, NSTextViewDelegate {
             path.lineWidth = m.id == selected ? 1.5 : 0.5
             (m.id == selected ? NSColor.controlAccentColor : .tertiaryLabelColor).setStroke()
             path.stroke()
+            if m.id == selected && m.kind == .signature && tool == .select {
+                for c in corners(m) {
+                    let dot = NSBezierPath(ovalIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
+                    NSColor.white.setFill(); dot.fill()
+                    NSColor.controlAccentColor.setStroke(); dot.stroke()
+                }
+            }
         }
+    }
+
+    // MARK: Signatures
+
+    /// Corners in view coordinates; opposite corners are two apart.
+    private func corners(_ m: Markup) -> [CGPoint] {
+        let r = m.rect.applying(pageToView)
+        return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+    }
+
+    private func placeSignature(at p: CGPoint) {
+        guard let page else { return }
+        guard let signature else { needsSignature(); return }
+        let page0 = page.displaySize
+        // About the size of a pen signature, but never larger than a third of a small page.
+        var w = min(160, page0.width / 3), h = w / signature.aspect
+        if h > 70 { h = 70; w = h * signature.aspect }
+        let d = p.applying(page.pageToDisplay)
+        let x = min(max(d.x - w / 2, 0), page0.width - w), y = min(max(d.y - h / 2, 0), page0.height - h)
+        let m = Markup(kind: .signature, rect: CGRect(x: x, y: y, width: w, height: h).applying(page.pageToDisplay.inverted()),
+                       rotation: page.rotation, signature: signature)
+        commit(page.markups + [m])
+        signed(m.id)
+    }
+
+    /// Keeps the signature's proportions while following the pointer.
+    private func resized(_ m: Markup, from anchor: CGPoint, to p: CGPoint) -> Markup {
+        let r = m.rect.applying(pageToView)
+        let aspect = r.width / max(r.height, 0.01)
+        let w = max(abs(p.x - anchor.x), abs(p.y - anchor.y) * aspect, 16 * scale), h = w / aspect
+        var m = m
+        m.rect = CGRect(x: p.x < anchor.x ? anchor.x - w : anchor.x, y: p.y < anchor.y ? anchor.y - h : anchor.y,
+                        width: w, height: h).applying(pageToView.inverted())
+        return m
     }
 
     // MARK: Mouse
@@ -250,6 +307,13 @@ final class CanvasView: NSView, NSTextViewDelegate {
         window?.makeFirstResponder(self)
         switch tool {
         case .select:
+            let v = p.applying(pageToView)
+            if let m = page?.markups.first(where: { $0.id == selected && $0.kind == .signature }),
+               let i = corners(m).firstIndex(where: { hypot($0.x - v.x, $0.y - v.y) < 9 }) {
+                resizeAnchor = corners(m)[(i + 2) % 4]
+                draft = m
+                return
+            }
             let m = hit(p)
             if let m, m.kind == .text, event.clickCount == 2 { startTyping(m); return }
             selected = m?.id
@@ -257,6 +321,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
             draft = m
         case .text:
             if let m = hit(p, where: { $0.kind == .text }) { startTyping(m) } else { startTyping(at: p) }
+        case .sign:
+            placeSignature(at: p)
         case .draw:
             draft = Markup(kind: .ink, rect: CGRect(origin: p, size: .zero), points: [p], size: penWidth, color: color)
         case .highlight:
@@ -272,6 +338,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
         let p = pagePoint(event)
         switch tool {
         case .select:
+            if let resizeAnchor { m = resized(m, from: resizeAnchor, to: p.applying(pageToView)); break }
             m.move(dx: p.x - start.x, dy: p.y - start.y)
             start = p
         case .draw:
@@ -285,6 +352,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        resizeAnchor = nil
         guard let m = draft, let page else { return }
         draft = nil
         needsDisplay = true
