@@ -7,11 +7,14 @@ A Mac app that unlocks, merges and edits PDFs entirely on your Mac.
   double-click a page to add text, sign, draw, highlight, redact or erase. Save as one PDF,
   optionally with a password.
 
-- **Sign**: draw, type or import your signature once, then click to place it on any page. Signatures
-  are saved only on your Mac.
+- **Sign**: draw, type or import your signature once, then click to place it on any page. Add a
+  certificate-based digital signature too, with optional post-quantum protection. Signatures are
+  saved only on your Mac.
 
-- **Signatures**: check who digitally signed a PDF and whether it has changed since, or add your own
-  certificate-based signature, with optional post-quantum protection.
+- **Verify**: check who digitally signed a PDF and whether it has changed since.
+
+**Move To** sends a file from one tab to the next, so you can unlock, edit and sign it in one go
+without saving a copy at each step.
 
 Originals are only changed if you choose to save over them. The app is sandboxed without network
 permission (`Resources/PDFDesk.entitlements`), so macOS blocks it from going online.
@@ -43,12 +46,12 @@ To update, quit PDF Desk, then run `git pull && make install`. To remove it, run
 - The Sign tool places a picture of your signature, which someone with a PDF editor could copy. For
   proof that a file hasn't changed, add a digital signature as well.
 - Editing, merging or unlocking a PDF removes its digital signatures. Signing it again in the
-  Signatures tab doesn't.
+  Sign tab doesn't, as long as you don't place anything on its pages.
 - New passwords must use plain English letters, numbers and symbols.
 
 ## Digital signatures
 
-Drop a PDF on the **Signatures** tab to check or sign it, or turn on **Add a digital signature** when
+Drop a PDF on the **Sign** tab to sign it or the **Verify** tab to check it, or turn on **Add a digital signature** when
 saving from Merge & Edit. You can sign with:
 
 - a certificate you create in PDF Desk, with its key kept in your Mac's Secure Enclave

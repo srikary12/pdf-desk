@@ -28,10 +28,15 @@ enum Tool: String, CaseIterable, Identifiable {
     }
 }
 
+/// Shows one page with tools for adding to it. Used by both Merge & Edit and Sign.
 struct PageEditor: View {
-    @EnvironmentObject private var store: Store
     let page: PageItem
-    @ViewState private var tool: Tool = .text
+    let index: Int
+    let count: Int
+    let available: [Tool]
+    let go: (Int) -> Void
+    let commit: ([Markup]) -> Void
+    @ViewState private var tool: Tool
     @ViewState private var color: RGB = .black
     @ViewState private var textSize: CGFloat = 14
     @ViewState private var penWidth: CGFloat = 2
@@ -42,7 +47,17 @@ struct PageEditor: View {
     @ObservedObject private var signatures = SignatureStore.shared
 
     private struct RenderKey: Hashable { let id: UUID; let rotation: Int; let pixels: Int }
-    private var index: Int { store.pages.firstIndex { $0.id == page.id } ?? 0 }
+
+    init(page: PageItem, index: Int, count: Int, available: [Tool] = Tool.allCases, tool: Tool = .text,
+         go: @escaping (Int) -> Void, commit: @escaping ([Markup]) -> Void) {
+        self.page = page
+        self.index = index
+        self.count = count
+        self.available = available
+        self.go = go
+        self.commit = commit
+        _tool = ViewState(initialValue: tool)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,9 +72,7 @@ struct PageEditor: View {
                     Canvas(page: page, image: image, scale: scale, tool: tool, color: color,
                            textSize: textSize, penWidth: penWidth, signature: signatures.current, selected: $selected,
                            signed: { selected = $0; tool = .select },
-                           needsSignature: { creatingSignature = true }) {
-                        store.setMarkups($0, for: page.id)
-                    }
+                           needsSignature: { creatingSignature = true }, commit: commit)
                     .frame(width: s.width * scale, height: s.height * scale)
                     .shadow(color: .black.opacity(0.25), radius: 4, y: 1)
                     .padding(24)
@@ -77,22 +90,11 @@ struct PageEditor: View {
         }
         .sheet(isPresented: $creatingSignature) { SignatureSheet() }
         .onChange(of: page.id) { image = nil; selected = nil }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button { store.editing = nil } label: { Label("All Pages", systemImage: "square.grid.2x2") }
-                    .labelStyle(.titleAndIcon).help("Back to all pages")
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { store.rotate(-90, only: page.id) } label: { Label("Rotate Left", systemImage: "rotate.left") }
-                Button { store.rotate(90, only: page.id) } label: { Label("Rotate Right", systemImage: "rotate.right") }
-                Button("Save PDF…") { store.showExport = true }
-            }
-        }
     }
 
     private var tools: some View {
         HStack(spacing: 4) {
-            ForEach(Tool.allCases) { t in
+            ForEach(available) { t in
                 Button {
                     tool = t
                     if t != .select { selected = nil }
@@ -129,9 +131,9 @@ struct PageEditor: View {
             Spacer()
             Button { go(-1) } label: { Image(systemName: "chevron.left") }
                 .disabled(index == 0).help("Previous page").accessibilityLabel("Previous page")
-            Text("\(index + 1) of \(store.pages.count)").monospacedDigit()
+            Text("\(index + 1) of \(count)").monospacedDigit()
             Button { go(1) } label: { Image(systemName: "chevron.right") }
-                .disabled(index >= store.pages.count - 1).help("Next page").accessibilityLabel("Next page")
+                .disabled(index >= count - 1).help("Next page").accessibilityLabel("Next page")
             Button { zoom = max(1, zoom / 1.4) } label: { Image(systemName: "minus.magnifyingglass") }
                 .disabled(zoom <= 1).help("Zoom out").accessibilityLabel("Zoom out").padding(.leading, 10)
             Button { zoom = min(6, zoom * 1.4) } label: { Image(systemName: "plus.magnifyingglass") }
@@ -139,11 +141,6 @@ struct PageEditor: View {
         }
         .font(.callout).foregroundStyle(.secondary)
         .padding(.horizontal, 14).padding(.vertical, 7)
-    }
-
-    private func go(_ d: Int) {
-        let i = index + d
-        if store.pages.indices.contains(i) { store.editing = store.pages[i].id }
     }
 }
 
@@ -436,6 +433,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) { layoutTyping() }
+    func textDidEndEditing(_ notification: Notification) { finishTyping() }
 
     func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(cancelOperation(_:)) else { return false }

@@ -17,9 +17,9 @@ struct PDFDeskApp: App {
                 Button("Add Files…") { store.chooseFiles() }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save PDF…") { store.showExport = true }
+                Button("Save PDF…") { store.startSaving() }
                     .keyboardShortcut("s")
-                    .disabled(store.pages.isEmpty || store.section != .pages)
+                    .disabled(!(store.section == .pages && !store.pages.isEmpty || store.section == .sign && store.signing != nil))
             }
             CommandGroup(replacing: .undoRedo) {
                 // While typing, undo belongs to the text field rather than the pages.
@@ -43,10 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Store.shared.finishTyping()
         guard Store.shared.hasUnsavedChanges else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit without saving?"
-        alert.informativeText = "The pages you’ve arranged haven’t been saved as a PDF. Your original files are unchanged."
+        alert.informativeText = "Your changes haven’t been saved as a PDF. Your original files are unchanged."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit Without Saving")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
@@ -60,10 +61,12 @@ struct RootView: View {
         Group {
             if store.section == .unlock {
                 UnlockView()
-            } else if store.section == .signatures {
-                SignaturesView()
-            } else if let id = store.editing, let page = store.pages.first(where: { $0.id == id }) {
-                PageEditor(page: page)
+            } else if store.section == .sign {
+                SignView()
+            } else if store.section == .verify {
+                VerifyView()
+            } else if let i = store.pages.firstIndex(where: { $0.id == store.editing }) {
+                editor(i)
             } else {
                 PagesView()
             }
@@ -71,9 +74,7 @@ struct RootView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("Section", selection: $store.section) {
-                    Text("Unlock").tag(Store.Section.unlock)
-                    Text("Merge & Edit").tag(Store.Section.pages)
-                    Text("Signatures").tag(Store.Section.signatures)
+                    ForEach(Store.Section.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -87,6 +88,53 @@ struct RootView: View {
             PasswordSheet()
         }
         .sheet(isPresented: $store.showExport) { ExportSheet() }
+    }
+
+    private func editor(_ i: Int) -> some View {
+        let page = store.pages[i]
+        return PageEditor(page: page, index: i, count: store.pages.count,
+                          go: { if store.pages.indices.contains(i + $0) { store.editing = store.pages[i + $0].id } },
+                          commit: { store.setMarkups($0, for: page.id) })
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button { store.editing = nil } label: { Label("All Pages", systemImage: "square.grid.2x2") }
+                        .labelStyle(.titleAndIcon).help("Back to all pages")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { store.rotate(-90, only: page.id) } label: { Label("Rotate Left", systemImage: "rotate.left") }
+                    Button { store.rotate(90, only: page.id) } label: { Label("Rotate Right", systemImage: "rotate.right") }
+                    Button("Save PDF…") { store.startSaving() }
+                }
+            }
+    }
+}
+
+/// Takes a file or page out of PDF Desk. Never touches the file on disk.
+struct RemoveButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color(white: 0.45))
+                .imageScale(.large).contentShape(Circle())
+        }
+        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+    }
+}
+
+/// Sends what's open here to another tab.
+struct MoveMenu: View {
+    var title = "Move To"
+    let targets: [Store.Section]
+    let action: (Store.Section) -> Void
+
+    var body: some View {
+        Menu(title) {
+            ForEach(targets, id: \.self) { t in Button(t.title) { action(t) } }
+        }
+        .fixedSize()
     }
 }
 

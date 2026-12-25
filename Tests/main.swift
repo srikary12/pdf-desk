@@ -194,6 +194,23 @@ for n in ["linked-redacted", "marked", "signed"] {
     check("\(n): your name isn't written into the file", names.isEmpty && raw.range(of: Data(NSFullUserName().utf8)) == nil, "\(names)")
 }
 
+print("Moving files between tabs")
+let whole = file(sample(["ONE", "TWO"])), wp = PDFEngine.pages(of: whole)
+check("untouched file keeps its exact bytes", wp.untouchedData == whole.data)
+check("moved pages with new identities still count as untouched", wp.map { p in var p = p; p.id = UUID(); return p }.untouchedData == whole.data)
+check("missing page means changed", Array(wp.prefix(1)).untouchedData == nil)
+check("reordered pages mean changed", Array(wp.reversed()).untouchedData == nil)
+check("repeated page means changed", [wp[0], wp[0]].untouchedData == nil)
+check("two files mean changed", (wp + PDFEngine.pages(of: file(sample(["X"])))).untouchedData == nil)
+check("turned page means changed", wp.map { p in var p = p; p.extraRotation = 90; return p }.untouchedData == nil)
+check("full turn means unchanged", wp.map { p in var p = p; p.extraRotation = 360; return p }.untouchedData == whole.data)
+let noted = wp.map { p in var p = p; p.markups = [Markup(kind: .text, rect: CGRect(x: 10, y: 10, width: 50, height: 20), text: "hi")]; return p }
+check("added text means changed", noted.untouchedData == nil && !noted.losesSignatures)
+check("no pages means nothing to keep", [PageItem]().untouchedData == nil)
+let sealed = try SourceFile(name: "s", url: nil, colorIndex: 0, data: DigitalSigning.sign(whole.data, with: testSigner("Asha"))), sp = PDFEngine.pages(of: sealed)
+check("untouched signed file keeps its signature", !sp.losesSignatures && sp.untouchedData.map { DigitalVerifier.check($0) }?.first?.integrity == .intact)
+check("changed signed file warns", Array(sp.prefix(1)).losesSignatures)
+
 print("Images")
 let img = NSBitmapImageRep(cgImage: PDFEngine.render(pb[1], maxSide: 2400)!).representation(using: .png, properties: [:])!
 let idoc = try PDFEngine.documentFromImage(img)

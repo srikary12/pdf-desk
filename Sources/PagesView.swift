@@ -35,7 +35,9 @@ struct PagesView: View {
                     .help("Rotate selected pages right").disabled(store.selection.isEmpty)
                 Button { store.deleteSelection() } label: { Label("Remove", systemImage: "trash") }
                     .help("Remove selected pages").disabled(store.selection.isEmpty)
-                Button("Save PDF…") { store.showExport = true }.disabled(store.pages.isEmpty)
+                Button("Move to Sign") { store.movePagesToSign(Set(store.pages.map(\.id))) }
+                    .help("Continue in the Sign tab with all of these pages").disabled(store.pages.isEmpty || store.busy)
+                Button("Save PDF…") { store.startSaving() }.disabled(store.pages.isEmpty)
             }
         }
     }
@@ -45,23 +47,30 @@ struct PagesView: View {
             HStack(spacing: 8) {
                 ForEach(store.files) { file in
                     let ids = store.pages.filter { $0.source.id == file.id }.map(\.id)
-                    HStack(spacing: 6) {
-                        Circle().fill(fileColor(file)).frame(width: 8, height: 8)
-                        Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
-                        Text("\(ids.count)").foregroundStyle(.secondary).monospacedDigit()
+                    HStack(spacing: 0) {
+                        HStack(spacing: 6) {
+                            Circle().fill(fileColor(file)).frame(width: 8, height: 8)
+                            Text(file.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
+                            Text("\(ids.count)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.selection = Set(ids); gridFocused = true }
+                        .onDrag { store.dragging = ids; return NSItemProvider(object: "pages" as NSString) }
+                        .help("Click to select this file’s pages, or drag to move them all")
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        RemoveButton(label: "Remove “\(file.name)”") { store.remove(Set(ids)) }
+                            .padding(.trailing, 7)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
-                    .onTapGesture { store.selection = Set(ids); gridFocused = true }
-                    .onDrag { store.dragging = ids; return NSItemProvider(object: "pages" as NSString) }
-                    .help("Click to select this file’s pages, or drag to move them all")
-                    .accessibilityAddTraits(.isButton)
                     .contextMenu {
+                        Button("Move to Sign") { store.movePagesToSign(Set(ids)) }
+                        Divider()
                         Button("Move to Start") { store.move(ids, to: 0) }
                         Button("Move to End") { store.move(ids, to: store.pages.count) }
                         Divider()
-                        Button("Remove File") { store.selection = Set(ids); store.deleteSelection() }
+                        Button("Remove File") { store.remove(Set(ids)) }
                     }
                 }
                 Button { store.chooseFiles() } label: { Label("Add Files", systemImage: "plus") }
@@ -127,6 +136,7 @@ struct PageCell: View {
     let size: CGFloat
     let focus: () -> Void
     @ViewState private var dropSide: HorizontalEdge?
+    @ViewState private var hovering = false
 
     private var selected: Bool { store.selection.contains(page.id) }
 
@@ -159,18 +169,24 @@ struct PageCell: View {
             return NSItemProvider(object: "pages" as NSString)
         }
         .onDrop(of: [.fileURL, .text], delegate: CellDrop(store: store, index: index, width: size, side: $dropSide))
+        // Outside the gestures above, so clicking it never selects, drags or opens the page.
+        .overlay(alignment: .topTrailing) {
+            if hovering { RemoveButton(label: "Remove this page") { store.remove([page.id]) }.padding(3) }
+        }
+        .onHover { hovering = $0 }
         .contextMenu {
             Button("Edit Page") { store.editing = page.id }
             Button("Rotate Left") { store.rotate(-90, only: page.id) }
             Button("Rotate Right") { store.rotate(90, only: page.id) }
             Divider()
-            Button("Remove Page") { store.selection = [page.id]; store.deleteSelection() }
+            Button("Remove Page") { store.remove([page.id]) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Page \(number), from \(page.source.name)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.click(page.id, modifiers: []) }
         .accessibilityAction(named: "Edit") { store.editing = page.id }
+        .accessibilityAction(named: "Remove") { store.remove([page.id]) }
     }
 }
 
@@ -292,8 +308,8 @@ struct ExportSheet: View {
             Toggle("Add a digital signature", isOn: $signs).disabled(protect)
                 .help("Proves who saved the file and shows if it’s changed later. Can’t be combined with a password.")
             if signs { SigningOptions(choice: $choice).padding(.leading, 20) }
-            if store.files.contains(where: { $0.data.range(of: Data("/ByteRange".utf8)) != nil }) {
-                Text("These pages come from a digitally signed PDF. The saved copy won’t keep that signature. To add yours alongside it, use the Signatures tab.")
+            if store.files.contains(where: \.looksSigned) {
+                Text("These pages come from a digitally signed PDF. The saved copy won’t keep that signature. To add yours alongside it, open the original in the Sign tab.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if store.pages.contains(where: { $0.markups.contains(where: \.destroysContent) }) {

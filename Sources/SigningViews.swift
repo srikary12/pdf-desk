@@ -145,36 +145,99 @@ private struct CertificatePasswordSheet: View {
     }
 }
 
-/// Signs the file open in the Signatures tab.
-struct SignFileSheet: View {
+/// Opens one PDF to place a signature on it, sign it digitally, or both.
+struct SignView: View {
     @EnvironmentObject private var store: Store
-    @Environment(\.dismiss) private var dismiss
-    @ViewState private var choice = SigningChoice()
+    @ViewState private var targeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Digitally Sign This PDF").font(.headline)
-            SigningOptions(choice: $choice)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Sign & Save…") {
-                    let c = choice
-                    dismiss()
-                    Task { await store.signChecked(c) }
+        Group {
+            if let file = store.signing {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text(file.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                        RemoveButton(label: "Close this file") { store.closeSigning() }
+                        Spacer()
+                        if store.busy { ProgressView().controlSize(.small) }
+                        Button("Open Another…") { store.chooseFiles() }
+                        MoveMenu(targets: file.pages.untouchedData == nil ? [.pages] : [.pages, .verify]) { store.moveSigning(to: $0) }
+                        Button("Sign & Save…") { store.startSaving() }.buttonStyle(.borderedProminent)
+                    }
+                    .disabled(store.busy)
+                    .padding(12)
+                    Divider()
+                    PageEditor(page: file.pages[file.index], index: file.index, count: file.pages.count,
+                               available: [.sign, .text, .select], tool: .sign, go: store.turnSigningPage) {
+                        store.setSigningMarkups($0, for: file.pages[file.index].id)
+                    }
+                    .id(file.id)
                 }
-                .keyboardShortcut(.defaultAction).disabled(choice.identity == nil)
+                .overlay { if targeted { Rectangle().strokeBorder(Color.accentColor, lineWidth: 2) } }
+            } else {
+                DropPrompt(title: "Drop a PDF to sign it",
+                           detail: "Place your signature on the page, add a digital signature that shows if the file is changed later, or do both.",
+                           targeted: targeted, choose: store.chooseFiles)
             }
         }
-        .padding(20).frame(width: 440)
+        .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+            Task { if let url = await urls(from: providers).first { store.openForSigning(Incoming(url)) } }
+            return true
+        }
+        .sheet(isPresented: $store.showSigning) { if let file = store.signing { SignFileSheet(pages: file.pages) } }
     }
 }
 
-struct SignaturesView: View {
+/// Saves the file open in the Sign tab.
+struct SignFileSheet: View {
+    @EnvironmentObject private var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let pages: [PageItem]
+    @ViewState private var choice = SigningChoice()
+    @ViewState private var digital: Bool
+
+    init(pages: [PageItem]) {
+        self.pages = pages
+        _digital = ViewState(initialValue: pages.untouchedData != nil || !IdentityStore.shared.identities.isEmpty)
+    }
+
+    /// With nothing placed on the pages, a digital signature is the only thing to add.
+    private var digitalOnly: Bool { pages.untouchedData != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(digitalOnly ? "Digitally Sign This PDF" : "Save Signed PDF").font(.headline)
+            if digitalOnly {
+                Text("You haven’t placed anything on the pages, so this signature won’t be visible on them. PDF readers show it separately.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Toggle("Add a digital signature", isOn: $digital)
+                    .help("Shows who saved the file and whether it’s changed later.")
+            }
+            if digital { SigningOptions(choice: $choice).padding(.leading, digitalOnly ? 0 : 20) }
+            if pages.losesSignatures {
+                Text("This PDF was already digitally signed. Because its pages have changed, the saved copy won’t keep that signature. To keep it, digitally sign the original without placing anything on it.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(digital ? "Sign & Save…" : "Save…") {
+                    let c = digital ? choice : nil
+                    dismiss()
+                    Task { await store.saveSigning(c) }
+                }
+                .keyboardShortcut(.defaultAction).disabled(digital && choice.identity == nil)
+            }
+        }
+        .padding(20).frame(width: 460)
+    }
+}
+
+/// Checks the digital signatures in a PDF.
+struct VerifyView: View {
     @EnvironmentObject private var store: Store
     @ObservedObject private var identities = IdentityStore.shared
     @ViewState private var targeted = false
-    @ViewState private var signing = false
 
     var body: some View {
         Group {
@@ -183,7 +246,10 @@ struct SignaturesView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(file.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                                HStack {
+                                    Text(file.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                                    RemoveButton(label: "Close this file") { store.closeChecked() }
+                                }
                                 Text(summary(file)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                             ForEach(file.reports) { SignatureCard(report: $0, file: file) }
@@ -197,24 +263,21 @@ struct SignaturesView: View {
                     HStack {
                         Button("Open Another…") { store.chooseFiles() }
                         Spacer()
-                        if store.busy { ProgressView().controlSize(.small) }
-                        Button("Sign This PDF…") { signing = true }
-                            .buttonStyle(.borderedProminent).disabled(file.problem != nil || store.busy)
+                        MoveMenu(targets: [.pages, .sign]) { store.moveChecked(to: $0) }
                     }
                     .padding(12)
                 }
             } else {
-                DropPrompt(title: "Drop a PDF to check or sign it",
-                           detail: "See who signed it and whether it has changed since, or add your own digital signature.",
+                DropPrompt(title: "Drop a PDF to check its signatures",
+                           detail: "See who digitally signed it and whether it has changed since.",
                            targeted: targeted, choose: store.chooseFiles)
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
-            Task { if let url = await urls(from: providers).first { store.check(url) } }
+            Task { if let url = await urls(from: providers).first { store.check(Incoming(url)) } }
             return true
         }
         .onChange(of: identities.remembered) { store.recheck() }
-        .sheet(isPresented: $signing) { SignFileSheet() }
     }
 
     private func summary(_ f: CheckedFile) -> String {
