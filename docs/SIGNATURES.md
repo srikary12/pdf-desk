@@ -1,7 +1,7 @@
 # Signature format
 
-PDF Desk writes ordinary PDF signatures. With post-quantum protection on, it adds one extra field that
-other software can ignore. This page is for anyone who wants to check or produce the same files.
+PDF Desk writes ordinary PDF signatures. A **Hybrid** signature adds one extra field that other software
+can ignore. This page is for anyone who wants to check or produce the same files.
 
 ## Standard signature
 
@@ -17,7 +17,7 @@ It follows the PAdES baseline (B-B) structure but hasn't been run through a conf
 signature field is invisible. Files are extended with an incremental update, so earlier bytes, and
 earlier signatures, are untouched.
 
-## Post-quantum layer (experimental)
+## Hybrid: the post-quantum layer (experimental)
 
 One more **signed** attribute in the CMS signer info:
 
@@ -37,12 +37,21 @@ unknown ones.
 
 **What it protects.** If ECDSA or RSA is broken in future, the ML-DSA signature still shows that the
 content is what the holder of that ML-DSA key signed. An attacker who can forge the standard signature
-could also leave the layer out, so its absence is not evidence either way. The link between the
-ML-DSA key and a person rests on the standard signature, or on you having recorded the ML-DSA
-certificate beforehand.
+could also leave the layer out, so for an unknown signer its absence is not evidence either way.
+
+The link between the ML-DSA key and a person rests on the standard signature, or on having recorded the
+ML-DSA certificate beforehand. PDF Desk records it when you remember a signer whose file has one. After
+that, a file from the same standard certificate with no layer, or with a different ML-DSA certificate,
+is shown as a warning. The recording is only as good as the standard signature on the day you made it.
 
 This is not a standard. When ISO defines post-quantum signatures for PDF, PDF Desk should adopt that.
-PDF Desk also verifies files whose main signature is ML-DSA-65 or ML-DSA-87.
+The IETF is also drafting composite signatures, which merge both algorithms into one. They aren't used
+here because apps that don't know them can't check any part of the signature.
+
+## Post-quantum only
+
+The main signature is ML-DSA-65, following RFC 9882 as above, in an otherwise ordinary PDF signature.
+PDF Desk writes ML-DSA-65 and verifies ML-DSA-65 and ML-DSA-87.
 
 ### Checking it with OpenSSL 3.5 or later
 

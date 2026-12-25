@@ -3,8 +3,9 @@ import UniformTypeIdentifiers
 
 /// How the user wants a file digitally signed.
 struct SigningChoice {
+    enum Kind: CaseIterable { case standard, hybrid, postQuantum }
     var identity: String?
-    var postQuantum = IdentityStore.hasPostQuantum
+    var kind: Kind = IdentityStore.hasPostQuantum ? .hybrid : .standard
     var reason = ""
 }
 
@@ -38,14 +39,13 @@ struct SigningOptions: View {
             if !store.identities.isEmpty {
                 TextField("Reason (optional)", text: $choice.reason, prompt: Text("Reason, such as “I approve this contract” (optional)"))
                     .labelsHidden()
-                Toggle(isOn: $choice.postQuantum) {
-                    Text("Add post-quantum protection (experimental)")
-                    Text(IdentityStore.hasPostQuantum
-                         ? "Also signs with ML-DSA-65, designed to withstand quantum computers. Only PDF Desk checks this part; other apps check the standard signature."
-                         : "Needs macOS 26 or later on a Mac with a Secure Enclave.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Picker("Security", selection: $choice.kind) {
+                    ForEach(kinds, id: \.self) { Text(title($0)).tag($0) }
                 }
+                .pickerStyle(.radioGroup)
                 .disabled(!IdentityStore.hasPostQuantum)
+                Text(IdentityStore.hasPostQuantum ? explain(choice.kind) : "Post-quantum signing needs macOS 26 or later on a Mac with a Secure Enclave.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
@@ -53,6 +53,7 @@ struct SigningOptions: View {
             store.reload()
             if current == nil { choice.identity = store.identities.first?.id }
         }
+        .onChange(of: choice.identity) { if !kinds.contains(choice.kind) { choice.kind = .hybrid } }
         .sheet(isPresented: $creating) { CreateCertificateSheet { choice.identity = $0; problem = nil } }
         .sheet(isPresented: Binding(get: { opening != nil }, set: { if !$0 { opening = nil } })) {
             CertificatePasswordSheet(data: opening ?? Data()) { choice.identity = $0; problem = nil }
@@ -78,6 +79,26 @@ struct SigningOptions: View {
         i.info.isSelfIssued
             ? "Readers can tell the file hasn’t changed, but will show you as unconfirmed until they choose to trust your certificate."
             : "Issued by \(i.info.issuerName)."
+    }
+
+    /// Post-quantum keys are made in PDF Desk, so signing with only that key would drop an authority's
+    /// confirmation of who you are.
+    private var kinds: [SigningChoice.Kind] { current?.source == .own ? SigningChoice.Kind.allCases : [.standard, .hybrid] }
+
+    private func title(_ k: SigningChoice.Kind) -> String {
+        switch k {
+        case .standard: return "Standard"
+        case .hybrid: return "Hybrid: standard + post-quantum (recommended)"
+        case .postQuantum: return "Post-quantum only"
+        }
+    }
+
+    private func explain(_ k: SigningChoice.Kind) -> String {
+        switch k {
+        case .standard: return "Made for today’s PDF apps. A future quantum computer could forge it."
+        case .hybrid: return "Made for today’s PDF apps, plus an ML-DSA-65 signature designed to withstand quantum computers. For now, PDF Desk checks that part and other apps ignore it. Experimental."
+        case .postQuantum: return "Signs with ML-DSA-65 alone. Most PDF apps can’t check it yet and may call it invalid. Experimental."
+        }
     }
 
     private func chooseFile() {
@@ -321,7 +342,7 @@ struct SignatureCard: View {
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .alert("Remember this signer?", isPresented: $remembering) {
             TextField("Name", text: $name)
-            Button("Remember") { if let c = report.certificate { attempt { try IdentityStore.shared.remember(c, as: name) } } }
+            Button("Remember") { if let c = report.certificate { attempt { try IdentityStore.shared.remember(c, as: name, postQuantum: report.postQuantumCertificate) } } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Anyone can put any name on a certificate. First ask the person to read you their fingerprint, by phone or face to face, and check it matches the one shown here.")
@@ -361,6 +382,8 @@ struct SignatureCard: View {
         }
         if report.postQuantum == .broken { return "The post-quantum signature is false. Don’t rely on this file." }
         if report.later == .changes { return "Changed after \(who ?? "someone") signed" }
+        if report.postQuantumKey == .missing { return "Signed as \(who ?? "unknown"), without the post-quantum part you’d expect" }
+        if report.postQuantumKey == .different { return "Signed as \(who ?? "unknown"), with a different post-quantum key" }
         switch report.identity {
         case .you: return "Signed by you, \(who ?? "")"
         case .remembered(let n): return "Signed by \(n)"
@@ -394,6 +417,15 @@ struct SignatureCard: View {
         case .valid(let kind): out.append(report.isPostQuantumOnly ? "Signed with post-quantum security (\(kind))." : "Also signed with post-quantum security (\(kind)), and that checks out too.")
         case .needsNewerMac: out.append("It also has a post-quantum signature. Checking that part needs macOS 26 or later.")
         case .absent, .broken: break
+        }
+        switch report.postQuantumKey {
+        case .missing: out.append("This signer’s post-quantum key was recorded when you remembered them, but this file doesn’t use it. They may have chosen a standard signature. If it matters, ask them.")
+        case .different: out.append("It isn’t the post-quantum key recorded for this signer. They may have a new Mac or a new key. Ask them before relying on it.")
+        case .matches: out.append("The post-quantum key matches the one on record.")
+        case .notRecorded:
+            if case .remembered = report.identity, report.postQuantum.isValid, !report.isPostQuantumOnly {
+                out.append("Its post-quantum key isn’t on record yet. To record it, forget this signer and remember them again.")
+            }
         }
         if let d = report.claimedDate { out.append("Signed \(d.formatted(date: .long, time: .shortened)), according to the signer’s computer.") }
         if let r = report.reason { out.append("Reason: \(r)") }

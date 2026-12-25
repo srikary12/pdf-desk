@@ -148,6 +148,19 @@ func runSignatureTests(_ out: URL) throws {
         }.integrity != .intact)
         let only = try DigitalSigning.sign(doc, with: pq), o = DigitalVerifier.check(only)[0]
         check("file signed only with ML-DSA verifies", o.integrity == .intact && o.isPostQuantumOnly && o.postQuantum.isValid)
+        print("Recorded post-quantum keys")
+        let pqPrint = CertificateInfo(pq.certificate)!.fingerprint, names = [print1: "Asha"], pair = [print1: pqPrint]
+        func seen(_ d: Data, _ c: [String: String] = pair) -> SignatureReport { DigitalVerifier.check(d, known: names, companions: c)[0] }
+        check("recorded key matches", seen(hybrid).postQuantumKey == .matches && seen(hybrid).verdict == .good && seen(hybrid).postQuantumCertificate?.fingerprint == pqPrint)
+        check("leaving the post-quantum part out is flagged", seen(one).postQuantumKey == .missing && seen(one).verdict == .caution)
+        let other = try DigitalSigning.sign(doc, with: asha, postQuantum: mallory)
+        check("a different post-quantum key is flagged", seen(other).postQuantum.isValid && seen(other).postQuantumKey == .different && seen(other).verdict == .caution)
+        check("nothing recorded, nothing flagged", seen(hybrid, [:]).postQuantumKey == .notRecorded && seen(one, [:]).verdict == .good)
+        check("post-quantum only file recognised as the same person", seen(only).identity == .remembered("Asha") && seen(only).verdict == .good && seen(only, [:]).identity == .selfMade)
+        check("your own standard signature isn't flagged", DigitalVerifier.check(one, mine: [print1], companions: pair)[0].verdict == .good)
+        check("your own post-quantum only signature is yours", DigitalVerifier.check(only, mine: [print1], companions: pair)[0].identity == .you)
+        check("a stranger with someone else's key pair isn't recognised", DigitalVerifier.check(other, known: [:], companions: pair)[0].identity == .selfMade)
+
         try hybrid.write(to: out.appendingPathComponent("hybrid.pdf"))
         try only.write(to: out.appendingPathComponent("mldsa-only.pdf"))
     } else { print("  skipped: needs macOS 26") }
@@ -165,6 +178,17 @@ func runSignatureTests(_ out: URL) throws {
         if extra != nil { check("post-quantum key is reused", try again.postQuantumSigner(for: me).certificate == extra!.certificate) }
         try again.remember(CertificateInfo(asha.certificate)!, as: "Asha")
         check("remembered signer survives a relaunch", IdentityStore(folder: folder, usesKeychain: false).remembered[print1] == "Asha")
+        let ashaCert = CertificateInfo(asha.certificate)!
+        if let pq {
+            let pqCert = CertificateInfo(pq.certificate)!
+            check("own post-quantum key is on record", again.companions[me.id] == CertificateInfo(extra!.certificate)!.fingerprint)
+            check("signers remembered by an older version still load", again.companions[print1] == nil)
+            try again.remember(ashaCert, as: "Asha", postQuantum: pqCert)
+            let later = IdentityStore(folder: folder, usesKeychain: false)
+            check("recorded key survives a relaunch, names stay clean", later.companions[print1] == pqCert.fingerprint && later.remembered == [print1: "Asha"])
+            try later.forget(pqCert)
+            check("forgetting clears both", later.companions[print1] == nil && later.remembered.isEmpty)
+        }
         try again.delete(me)
         check("deleting removes both keys", try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["remembered.json"])
     }
