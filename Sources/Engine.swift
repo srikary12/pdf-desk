@@ -23,6 +23,24 @@ final class SourceFile: Identifiable {
         document = try PDFEngine.open(data)
         if document.isLocked { throw PDFEngineError.stillLocked }
     }
+
+    /// True if the file seems to carry digital signatures, which saving a rewritten copy would lose.
+    var looksSigned: Bool { data.range(of: Data("/ByteRange".utf8)) != nil }
+}
+
+extension Array where Element == PageItem {
+    /// The original bytes if these pages are exactly one whole, unchanged file. Digitally signing
+    /// those bytes keeps any signatures already in the file.
+    var untouchedData: Data? {
+        guard let source = first?.source, count == source.document.pageCount,
+              enumerated().allSatisfy({ i, p in
+                  p.source.id == source.id && p.sourceIndex == i && p.extraRotation % 360 == 0 && p.markups.isEmpty
+              }) else { return nil }
+        return source.data
+    }
+
+    /// True if saving these pages would drop digital signatures.
+    var losesSignatures: Bool { untouchedData == nil && contains { $0.source.looksSigned } }
 }
 
 struct RGB: Hashable {

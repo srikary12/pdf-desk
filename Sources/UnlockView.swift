@@ -28,7 +28,9 @@ struct UnlockView: View {
             Task { store.addJobs(await urls(from: providers)) }
             return true
         }
-        .onChange(of: waiting.count) { if needsPassword { passwordFocused = true } }
+        .onChange(of: waiting.count) {
+            if needsPassword { passwordFocused = true } else { password = "" }
+        }
     }
 
     private var controls: some View {
@@ -44,6 +46,11 @@ struct UnlockView: View {
                     .onSubmit(unlock)
             }
             if !waiting.isEmpty {
+                MoveMenu(title: "Unlock & Move To", targets: waiting.count == 1 ? [.pages, .sign] : [.pages]) { target in
+                    Task { if await store.unlockJobs(password: password, to: target) { password = "" } }
+                }
+                .disabled(store.busy || (needsPassword && password.isEmpty))
+                .help("Continue in another tab without saving an unlocked copy")
                 Button(waiting.count == 1 ? "Unlock & Save…" : "Unlock \(waiting.count) & Save…", action: unlock)
                     .buttonStyle(.borderedProminent)
                     .disabled(store.busy || (needsPassword && password.isEmpty))
@@ -67,11 +74,22 @@ struct UnlockView: View {
             Spacer()
             if case .saved(let url) = job.status {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                Button("Edit Pages") { store.add([url]) }
             }
+            if let targets = targets(job.status) { MoveMenu(targets: targets) { store.moveJob(job, to: $0) } }
+            RemoveButton(label: "Remove “\(job.name)” from the list") { remove(job) }.disabled(store.busy)
         }
         .padding(.vertical, 5)
-        .contextMenu { Button("Remove from List") { store.jobs.removeAll { $0.id == job.id } } }
+        .contextMenu { Button("Remove from List") { remove(job) }.disabled(store.busy) }
+    }
+
+    private func remove(_ job: UnlockJob) { store.jobs.removeAll { $0.id == job.id } }
+
+    private func targets(_ s: UnlockJob.Status) -> [Store.Section]? {
+        switch s {
+        case .saved: return [.pages, .sign]
+        case .notProtected: return [.pages, .sign, .verify]
+        default: return nil
+        }
     }
 
     private func icon(_ s: UnlockJob.Status) -> (String, Color) {
