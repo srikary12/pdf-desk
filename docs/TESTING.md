@@ -130,7 +130,7 @@ This checks that you can do everything in one go without saving a copy at each s
 | 7.1 ★ | Drag `agreement.pdf` onto the **Sign** tab's page | It opens ready to sign |
 | 7.2 | Click **New Signature…**. Make one with **Draw** and another with **Type** | Both appear at the top right |
 | 7.3 | Click the page to place one. Drag it, then drag a corner | It moves, and resizes without stretching |
-| 7.4 | Click **Sign & Save…**, turn **Add a digital signature** off and save as `visible.pdf` | The signature is in the right place in Preview |
+| 7.4 | Click **Sign & Save…**. When it asks about a digital signature, leave **No** chosen and save as `visible.pdf` | The signature is in the right place in Preview |
 | 7.5 | Quit and reopen PDF Desk, then open `agreement.pdf` in **Sign** | Your saved signatures are still there |
 
 ### Digital signatures
