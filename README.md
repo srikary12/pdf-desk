@@ -39,7 +39,13 @@ To update, quit PDF Desk, then run `git pull && make install`. To remove it, run
 
 To check the app by hand, follow [docs/TESTING.md](docs/TESTING.md).
 
-`main` is protected, so changes go through a pull request.
+`main` is protected, so changes go through a pull request. Each one is built and tested automatically on
+macOS 26 (Apple silicon and Intel) and macOS 15.
+
+## Problems and ideas
+
+[Open an issue](https://github.com/srikary12/pdf-desk/issues/new/choose). Issues are public, so don't attach
+private documents. For security problems, use the private option on that page.
 
 ## Limits
 

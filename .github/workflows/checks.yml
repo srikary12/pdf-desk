@@ -1,0 +1,64 @@
+# Builds and tests PDF Desk for every pull request, and again when it reaches main.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mac:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS 26 (Apple silicon), runner: macos-26 }
+          - { name: macOS 26 (Intel), runner: macos-26-intel }
+          # Older tools that can't build the post-quantum parts. The app must still work without them.
+          - { name: macOS 15, runner: macos-15 }
+    steps:
+      # Pinned to a commit, so a changed tag can't bring in new code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show versions
+        run: sw_vers; uname -m; swiftc --version
+      - name: Run the tests
+        run: make test
+      - name: Build the app
+        run: make build
+      - name: Check the app can't go online
+        run: |
+          codesign --verify --strict "PDF Desk.app"
+          codesign -d --entitlements - --xml "PDF Desk.app" > entitlements.plist
+          plutil -p entitlements.plist
+          grep -q "com.apple.security.app-sandbox" entitlements.plist
+          if grep -q "com.apple.security.network" entitlements.plist; then echo "The app asks for network access"; exit 1; fi
+      - name: Check the app opens
+        run: |
+          "PDF Desk.app/Contents/MacOS/PDFDesk" & app=$!
+          sleep 10
+          kill -0 $app
+          kill $app
+
+  # One result for branch protection to wait for, however the list above changes.
+  all:
+    name: All checks
+    if: always()
+    needs: mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.mac.result }}

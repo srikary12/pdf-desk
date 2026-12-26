@@ -202,8 +202,8 @@ Also open `hybrid.pdf` and `pq-only.pdf` in Preview. The pages should look norma
 
 ## 10. Report what you find
 
-Open an issue at <https://github.com/srikary12/pdf-desk/issues>. It's public, so attach only files made
-from the samples. Include:
+[Open an issue](https://github.com/srikary12/pdf-desk/issues/new/choose) and choose **Report a problem**. It's
+public, so attach only files made from the samples. Include:
 
 - the step number, what you did, what you expected and what happened
 - a screenshot, if you can see the problem
