@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/srikary12/pdf-desk/security/advisories/new
+    about: For example, a changed file that Verify says is fine, or a way to read someone's signature or key.

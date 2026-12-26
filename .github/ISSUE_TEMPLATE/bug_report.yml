@@ -1,0 +1,62 @@
+name: Report a problem
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Don't attach private documents, passwords or certificates, and check screenshots for personal details. You can make safe sample files with the [testing guide](https://github.com/srikary12/pdf-desk/blob/main/docs/TESTING.md#3-make-the-sample-files).
+
+        Found a way to fool Verify, or another security problem? Please [report it privately](https://github.com/srikary12/pdf-desk/security/advisories/new) instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options:
+        - Unlock
+        - Merge & Edit
+        - Sign
+        - Verify
+        - Installing or updating
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact words of any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: If you're following the testing guide, the step number is enough.
+      placeholder: |
+        1. Open the Sign tab
+        2. Drop in a PDF
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: From Apple menu › About This Mac
+      placeholder: macOS 26.7, Apple M2
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of PDF Desk
+      description: Run `git log -1 --format=%h` in the pdf-desk folder. If you can't, say roughly when you installed it.
+      placeholder: 8d7dab7
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, or a sample file that shows the problem. For PDFs, say which app made it.

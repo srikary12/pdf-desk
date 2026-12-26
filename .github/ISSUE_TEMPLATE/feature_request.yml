@@ -1,0 +1,21 @@
+name: Suggest an idea
+description: Something you'd like PDF Desk to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, not just the button you'd like. It helps us find the simplest answer.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: Another app, a workaround, or not at all.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like PDF Desk to do?
+      description: PDF Desk never goes online, so ideas that need the internet are unlikely to fit.
