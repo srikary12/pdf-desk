@@ -218,7 +218,7 @@ struct SignFileSheet: View {
 
     init(pages: [PageItem]) {
         self.pages = pages
-        _digital = ViewState(initialValue: pages.untouchedData != nil || !IdentityStore.shared.identities.isEmpty)
+        _digital = ViewState(initialValue: pages.untouchedData != nil)
     }
 
     /// With nothing placed on the pages, a digital signature is the only thing to add.
@@ -231,8 +231,16 @@ struct SignFileSheet: View {
                 Text("You haven’t placed anything on the pages, so this signature won’t be visible on them. PDF readers show it separately.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Toggle("Add a digital signature", isOn: $digital)
-                    .help("Shows who saved the file and whether it’s changed later.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Does it also need a digital signature?")
+                    Text("It shows who signed the file and whether it’s changed later.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Picker("Digital signature", selection: $digital) {
+                        Text("No, just save it").tag(false)
+                        Text("Yes, sign it digitally").tag(true)
+                    }
+                    .pickerStyle(.radioGroup).labelsHidden()
+                }
             }
             if digital { SigningOptions(choice: $choice).padding(.leading, digitalOnly ? 0 : 20) }
             if pages.losesSignatures {
