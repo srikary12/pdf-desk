@@ -312,8 +312,11 @@ enum PDFEngine {
             })
         }
 
+        // Before macOS 27, a copied page goes blank if the document it came from is gone, so keep
+        // the temporary ones until the file is written.
+        var temporary: [PDFDocument] = []
         for part in parts {
-            guard let page = try outputPage(part) else { throw PDFEngineError.writeFailed }
+            guard let page = try outputPage(part, keeping: &temporary) else { throw PDFEngineError.writeFailed }
             out.insert(page, at: out.pageCount)
             if firstCopy[part.key] == nil { firstCopy[part.key] = page }
         }
@@ -351,7 +354,8 @@ enum PDFEngine {
         }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        guard out.write(to: tmp, withOptions: options) else { throw PDFEngineError.writeFailed }
+        let written = withExtendedLifetime((parts, temporary)) { out.write(to: tmp, withOptions: options) }
+        guard written else { throw PDFEngineError.writeFailed }
         let data = try Data(contentsOf: tmp)
 
         // Never hand back something we can't reopen with the expected protection and page count.
@@ -363,10 +367,17 @@ enum PDFEngine {
         return data
     }
 
-    private static func outputPage(_ part: Part) throws -> PDFPage? {
+    private static func outputPage(_ part: Part, keeping temporary: inout [PDFDocument]) throws -> PDFPage? {
         guard let original = part.document.page(at: part.index) else { return nil }
         guard let item = part.item else { return original.copy() as? PDFPage }
-        guard let page = part.flattens ? try flattened(original, item) : original.copy() as? PDFPage else { return nil }
+        var source = original
+        if part.flattens {
+            let doc = try flattened(original, item)
+            temporary.append(doc)
+            guard let picture = doc.page(at: 0) else { return nil }
+            source = picture
+        }
+        guard let page = source.copy() as? PDFPage else { return nil }
         page.rotation = item.rotation
         for m in item.markups where !m.destroysContent {
             page.addAnnotation(MarkupAnnotation(markup: m))
@@ -376,7 +387,7 @@ enum PDFEngine {
 
     /// Replaces the page with a picture of itself with the covered areas painted out,
     /// so the text underneath no longer exists in the file.
-    private static func flattened(_ original: PDFPage, _ item: PageItem) throws -> PDFPage {
+    private static func flattened(_ original: PDFPage, _ item: PageItem) throws -> PDFDocument {
         let scale = min(200.0 / 72.0, 5000 / max(item.crop.width, item.crop.height))
         guard let copy = original.copy() as? PDFPage,
               let ctx = bitmap(CGSize(width: item.crop.width * scale, height: item.crop.height * scale))
@@ -388,10 +399,8 @@ enum PDFEngine {
         ctx.restoreGState()
         ctx.translateBy(x: -item.crop.minX, y: -item.crop.minY)
         for m in item.markups where m.destroysContent { m.draw(in: ctx) }
-        guard let image = ctx.makeImage(),
-              let page = try imagePage(image, box: item.crop).page(at: 0)?.copy() as? PDFPage
-        else { throw PDFEngineError.writeFailed }
-        return page
+        guard let image = ctx.makeImage() else { throw PDFEngineError.writeFailed }
+        return try imagePage(image, box: item.crop)
     }
 
     private static func destination(of a: PDFAnnotation) -> PDFDestination? {
