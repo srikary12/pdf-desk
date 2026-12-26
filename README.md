@@ -37,6 +37,8 @@ To update, quit PDF Desk, then run `git pull && make install`. To remove it, run
     make build   # builds "PDF Desk.app" in this folder
     make test    # runs the PDF engine tests
 
+To check the app by hand, follow [docs/TESTING.md](docs/TESTING.md).
+
 `main` is protected, so changes go through a pull request.
 
 ## Limits
@@ -61,9 +63,20 @@ A certificate you create yourself proves a file hasn't changed, but not who you 
 you as unconfirmed until they trust it. For signatures that others recognise automatically, use a
 certificate from an authority they trust.
 
-**Post-quantum protection is experimental.** It adds an ML-DSA-65 (FIPS 204) signature inside the
-standard one. PDF standards don't define this yet, so other apps check only the standard signature.
-The format is open and documented in [docs/SIGNATURES.md](docs/SIGNATURES.md).
+You choose the kind of signature each time:
+
+| | Works in other PDF apps | Designed to withstand quantum computers |
+| --- | --- | --- |
+| Standard (ECDSA or RSA) | Yes | No |
+| **Hybrid** (standard + ML-DSA-65) | Yes, they check the standard part | Yes, checked by PDF Desk |
+| Post-quantum only (ML-DSA-65) | Mostly not yet | Yes |
+
+When you remember a signer, PDF Desk also records their post-quantum key. It then warns you if a later
+file from them leaves that part out or uses a different key.
+
+**Post-quantum signing is experimental** and needs macOS 26 or later. It uses ML-DSA-65 (FIPS 204).
+PDF standards don't define it yet; the hybrid format is open and documented in
+[docs/SIGNATURES.md](docs/SIGNATURES.md).
 
 Because the app never goes online, it can't check whether a certificate has been revoked or add a
 trusted timestamp. Signing times come from the signer's own clock. This code hasn't had an independent

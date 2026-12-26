@@ -457,7 +457,7 @@ final class Store: ObservableObject {
 
     func recheck() {
         guard let file = checked else { return }
-        let known = IdentityStore.shared.remembered, mine = IdentityStore.shared.ownFingerprints
+        let ids = IdentityStore.shared, known = ids.remembered, mine = ids.ownFingerprints, companions = ids.companions
         Task {
             let result = try? await PDFEngine.run { () -> CheckedFile in
                 var f = file
@@ -465,7 +465,7 @@ final class Store: ObservableObject {
                     let pdf = try PDFFile(file.data)
                     if pdf.isEncrypted {
                         f.problem = "This PDF is password-protected, so its signatures can’t be checked here. You can unlock a copy, but unlocking removes any signatures."
-                    } else { f.reports = DigitalVerifier.check(pdf, known: known, mine: mine) }
+                    } else { f.reports = DigitalVerifier.check(pdf, known: known, mine: mine, companions: companions) }
                 } catch { f.problem = "This file’s structure couldn’t be read reliably, so any signatures in it can’t be checked." }
                 return f
             }
@@ -476,9 +476,10 @@ final class Store: ObservableObject {
     private func sign(_ data: Data, _ choice: SigningChoice) async throws -> Data {
         let ids = IdentityStore.shared
         guard let identity = ids.identities.first(where: { $0.id == choice.identity }) else { throw SigningError.badCertificate }
-        let extra = choice.postQuantum ? try ids.postQuantumSigner(for: identity) : nil
+        let extra = choice.kind == .standard ? nil : try ids.postQuantumSigner(for: identity)
         return try await PDFEngine.run {
-            try DigitalSigning.sign(data, with: try identity.makeSigner(), postQuantum: extra, reason: choice.reason)
+            if choice.kind == .postQuantum, let extra { return try DigitalSigning.sign(data, with: extra, reason: choice.reason) }
+            return try DigitalSigning.sign(data, with: try identity.makeSigner(), postQuantum: extra, reason: choice.reason)
         }
     }
 

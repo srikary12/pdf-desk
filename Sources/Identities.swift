@@ -21,6 +21,10 @@ final class IdentityStore: ObservableObject {
 
     @Published private(set) var identities: [SigningIdentity] = []
     @Published private(set) var remembered: [String: String] = [:]
+    /// Fingerprints of the post-quantum certificates recorded for remembered signers and for the user.
+    @Published private(set) var companions: [String: String] = [:]
+    private var saved: [String: String] = [:]       // names, plus companions under a prefix
+    private static let companionPrefix = "pq:"
     private var fromFiles: [SigningIdentity] = []
     private let folder: URL
     private let usesKeychain: Bool
@@ -40,7 +44,7 @@ final class IdentityStore: ObservableObject {
             .appendingPathComponent("Certificates", isDirectory: true)
         self.usesKeychain = usesKeychain
         if let d = try? Data(contentsOf: self.folder.appendingPathComponent("remembered.json")) {
-            remembered = (try? JSONDecoder().decode([String: String].self, from: d)) ?? [:]
+            saved = (try? JSONDecoder().decode([String: String].self, from: d)) ?? [:]
         }
         reload()
     }
@@ -59,6 +63,18 @@ final class IdentityStore: ObservableObject {
         if usesKeychain { all += Self.keychain() }
         var seen: Set<String> = []
         identities = all.filter { $0.info.notAfter > Date() && seen.insert($0.id).inserted }
+        sortSaved()
+    }
+
+    private func sortSaved() {
+        let prefix = Self.companionPrefix
+        remembered = saved.filter { !$0.key.hasPrefix(prefix) }
+        var next: [String: String] = [:]
+        for (k, v) in saved where k.hasPrefix(prefix) { next[String(k.dropFirst(prefix.count))] = v }
+        for i in identities {
+            if let own = Self.load(folder.appendingPathComponent(i.id + ".pq")), let info = CertificateInfo(own.certificate) { next[i.id] = info.fingerprint }
+        }
+        companions = next
     }
 
     private static func load(_ url: URL) -> Saved? {
@@ -155,6 +171,7 @@ final class IdentityStore: ObservableObject {
                                                       keyInfo: CertificateInfo.mldsa65KeyInfo(key.publicKey.rawRepresentation),
                                                       algorithm: DER.seq(OID.mldsa65)) { try key.signature(for: $0) }
             try write(try JSONEncoder().encode(Saved(key: key.dataRepresentation, certificate: cert)), name)
+            sortSaved()
             return Signer(certificate: cert, kind: .mldsa65) { try key.signature(for: $0) }
         }
         #endif
@@ -163,13 +180,23 @@ final class IdentityStore: ObservableObject {
 
     // MARK: Remembered signers
 
-    func remember(_ cert: CertificateInfo, as name: String) throws { try setRemembered(cert.fingerprint, name) }
-    func forget(_ cert: CertificateInfo) throws { try setRemembered(cert.fingerprint, nil) }
+    /// Records the signer's post-quantum certificate too, so a later file without it stands out.
+    func remember(_ cert: CertificateInfo, as name: String, postQuantum: CertificateInfo? = nil) throws {
+        try setRemembered(cert.fingerprint, name, postQuantum.flatMap { $0.fingerprint == cert.fingerprint ? nil : $0.fingerprint })
+    }
 
-    private func setRemembered(_ id: String, _ name: String?) throws {
-        var next = remembered
+    func forget(_ cert: CertificateInfo) throws {
+        // A file signed only with the post-quantum key still belongs to the signer's main entry.
+        let main = remembered[cert.fingerprint] != nil ? cert.fingerprint : companions.first { $0.value == cert.fingerprint }?.key
+        if let main { try setRemembered(main, nil, nil) }
+    }
+
+    private func setRemembered(_ id: String, _ name: String?, _ companion: String?) throws {
+        var next = saved
         next[id] = name
+        next[Self.companionPrefix + id] = companion
         try write(try JSONEncoder().encode(next), "remembered.json")
-        remembered = next
+        saved = next
+        sortSaved()
     }
 }

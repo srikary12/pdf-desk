@@ -19,6 +19,8 @@ struct SignatureReport: Identifiable {
         case absent, valid(String), broken, needsNewerMac
         var isValid: Bool { if case .valid = self { return true }; return false }
     }
+    /// Whether the post-quantum key is the one recorded for this signer.
+    enum PostQuantumKey: Equatable { case notRecorded, matches, missing, different }
     enum Verdict { case good, caution, bad }
 
     var id: String { field }
@@ -27,6 +29,9 @@ struct SignatureReport: Identifiable {
     var later: Later = .nothing
     var identity: Identity = .unconfirmed(issuer: "")
     var postQuantum: PostQuantum = .absent
+    var postQuantumKey: PostQuantumKey = .notRecorded
+    /// The certificate behind a valid post-quantum signature.
+    var postQuantumCertificate: CertificateInfo?
     var isPostQuantumOnly = false
     var certificate: CertificateInfo?
     var claimedDate: Date?
@@ -41,7 +46,7 @@ struct SignatureReport: Identifiable {
         case .intact: break
         }
         if postQuantum == .broken { return .bad }
-        if later == .changes { return .caution }
+        if later == .changes || postQuantumKey == .missing || postQuantumKey == .different { return .caution }
         switch identity {
         case .you, .remembered, .confirmed: return .good
         case .selfMade, .unconfirmed, .notValidThen: return .caution
@@ -51,19 +56,28 @@ struct SignatureReport: Identifiable {
 
 enum DigitalVerifier {
     /// `known` maps certificate fingerprints to names the user has chosen to remember; `mine` are the user's own.
-    static func check(_ pdf: Data, known: [String: String] = [:], mine: Set<String> = [], anchors: [SecCertificate] = []) -> [SignatureReport] {
+    /// `companions` maps those fingerprints to the fingerprint of the signer's post-quantum certificate.
+    static func check(_ pdf: Data, known: [String: String] = [:], mine: Set<String> = [], companions: [String: String] = [:],
+                      anchors: [SecCertificate] = []) -> [SignatureReport] {
         guard let file = try? PDFFile(pdf) else { return [] }
-        return check(file, known: known, mine: mine, anchors: anchors)
+        return check(file, known: known, mine: mine, companions: companions, anchors: anchors)
     }
 
-    static func check(_ file: PDFFile, known: [String: String] = [:], mine: Set<String> = [], anchors: [SecCertificate] = []) -> [SignatureReport] {
-        var reports = file.signatureFields().signed.map { report(on: $0, in: file, known: known, mine: mine, anchors: anchors) }
+    static func check(_ file: PDFFile, known: [String: String] = [:], mine: Set<String> = [], companions: [String: String] = [:],
+                      anchors: [SecCertificate] = []) -> [SignatureReport] {
+        // Someone known by both certificates is also known when they sign with only the post-quantum one.
+        var known = known, mine = mine
+        for (main, extra) in companions {
+            if let name = known[main], known[extra] == nil { known[extra] = name }
+            if mine.contains(main) { mine.insert(extra) }
+        }
+        var reports = file.signatureFields().signed.map { report(on: $0, in: file, known: known, mine: mine, companions: companions, anchors: anchors) }
         reports.sort { $0.signedLength < $1.signedLength }
         return reports
     }
 
     private static func report(on f: PDFFile.SignatureField, in file: PDFFile, known: [String: String], mine: Set<String>,
-                               anchors: [SecCertificate]) -> SignatureReport {
+                               companions: [String: String], anchors: [SecCertificate]) -> SignatureReport {
         var r = SignatureReport(field: f.name, integrity: .altered)
         r.claimedDate = file.resolve(f.value["M"]).text.flatMap(date)
         r.reason = file.resolve(f.value["Reason"]).text.flatMap { $0.isEmpty ? nil : $0 }
@@ -90,8 +104,17 @@ enum DigitalVerifier {
         r.certificate = result.certificate
         guard let cert = result.certificate, result.integrity == .intact || result.integrity == .outdated else { return r }
         r.isPostQuantumOnly = result.isPostQuantum
-        r.postQuantum = postQuantum(result, content)
+        (r.postQuantum, r.postQuantumCertificate) = postQuantum(result, content)
         r.identity = identity(cert, chain: result.others, at: r.claimedDate, known: known, mine: mine, anchors: anchors)
+        if let expected = companions[cert.fingerprint] {
+            switch r.postQuantum {
+            case .valid: r.postQuantumKey = r.postQuantumCertificate?.fingerprint == expected ? .matches : .different
+            // Someone able to forge the standard signature would simply leave this part out.
+            // You know which kind you chose, so your own files aren't flagged.
+            case .absent: r.postQuantumKey = r.identity == .you ? .notRecorded : .missing
+            case .broken, .needsNewerMac: break
+            }
+        }
         if bytes[end...].contains(where: { ![9, 10, 13, 32].contains($0) }) {
             r.later = (try? PDFFile(Data(bytes[..<end]))).map { RevisionComparison(old: $0, new: file).onlySignaturesAdded } == true ? .signatures : .changes
         }
@@ -275,16 +298,17 @@ enum DigitalVerifier {
         return SecKeyVerifySignature(key, used, message as CFData, signature as CFData, nil)
     }
 
-    private static func postQuantum(_ r: CMSResult, _ content: Data) -> SignatureReport.PostQuantum {
-        if r.isPostQuantum { return .valid(r.certificate?.keyAlgorithm == OID.mldsa87 ? "ML-DSA-87" : "ML-DSA-65") }
-        guard let data = r.pqSignature else { return .absent }
+    private static func postQuantum(_ r: CMSResult, _ content: Data) -> (SignatureReport.PostQuantum, CertificateInfo?) {
+        func valid(_ c: CertificateInfo) -> (SignatureReport.PostQuantum, CertificateInfo?) { (.valid(c.keyAlgorithm == OID.mldsa87 ? "ML-DSA-87" : "ML-DSA-65"), c) }
+        if r.isPostQuantum, let cert = r.certificate { return valid(cert) }
+        guard let data = r.pqSignature else { return (.absent, nil) }
         let inner = checkCMS(data, over: content)
         if case .unsupported = inner.integrity {
-            if #available(macOS 26, *) { return .broken }
-            return .needsNewerMac
+            if #available(macOS 26, *) { return (.broken, nil) }
+            return (.needsNewerMac, nil)
         }
-        guard inner.integrity == .intact, inner.isPostQuantum, let cert = inner.certificate else { return .broken }
-        return .valid(cert.keyAlgorithm == OID.mldsa87 ? "ML-DSA-87" : "ML-DSA-65")
+        guard inner.integrity == .intact, inner.isPostQuantum, let cert = inner.certificate else { return (.broken, nil) }
+        return valid(cert)
     }
 
     // MARK: Who signed
